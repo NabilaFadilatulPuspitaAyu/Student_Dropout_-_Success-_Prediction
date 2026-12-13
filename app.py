@@ -5,7 +5,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from model_pipeline_2 import (
+from model_pipeline import (
     load_and_clean_data,
     prepare_features_and_target,
     run_all_experiments,
