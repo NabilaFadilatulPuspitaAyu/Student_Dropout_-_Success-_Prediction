@@ -180,7 +180,6 @@ def run_all_experiments(X_processed, X_engineered, y_raw, positive_class="Dropou
 
     for name, cfg in pipelines.items():
         pipe = cfg["pipe"]
-        # Input fitur mentah ter-encode dipakai agar imputasi & FE berjalan per fold tanpa leakage
         X_data = X_processed
 
         oof_proba_pos = np.zeros(len(y_raw))
@@ -213,7 +212,6 @@ def run_all_experiments(X_processed, X_engineered, y_raw, positive_class="Dropou
             "cm": cm,
         }
 
-    # Latih model terbaik (RF Tuned + FE) pada seluruh data X_processed untuk simulasi prediksi
     best_model = get_pipelines()["RF Tuned + FE"]["pipe"]
     best_model.fit(X_processed, y_bin)
 
