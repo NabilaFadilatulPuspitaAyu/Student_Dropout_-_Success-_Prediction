@@ -27,7 +27,10 @@ def load_and_clean_data(file_path_or_buffer):
 
 def perform_feature_engineering(data: pd.DataFrame) -> pd.DataFrame:
     """Menambahkan fitur turunan berbasis domain akademik & finansial sesuai tahap CRISP-DM."""
-    df_out = data.copy()
+    if not isinstance(data, pd.DataFrame):
+        df_out = pd.DataFrame(data)
+    else:
+        df_out = data.copy()
 
     s1_enrolled = pd.to_numeric(
         df_out["Curricular units 1st sem (enrolled)"], errors="coerce"
@@ -101,10 +104,13 @@ def prepare_features_and_target(df: pd.DataFrame):
 
 def _make_fe_pipeline(model_step_name, estimator, use_pca=False):
     """Membantu menyusun pipeline dengan imputasi sebelum & sesudah feature engineering."""
+    imputer_pre = SimpleImputer(strategy="median").set_output(transform="pandas")
+    imputer_post = SimpleImputer(strategy="median").set_output(transform="pandas")
+
     steps = [
-        ("imputer_pre", SimpleImputer(strategy="median")),
+        ("imputer_pre", imputer_pre),
         ("fe", FunctionTransformer(perform_feature_engineering, validate=False)),
-        ("imputer_post", SimpleImputer(strategy="median")),
+        ("imputer_post", imputer_post),
         ("scaler", StandardScaler()),
     ]
     if use_pca:
