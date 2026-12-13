@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import StandardScaler, FunctionTransformer
 from sklearn.decomposition import PCA
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
@@ -29,37 +29,50 @@ def perform_feature_engineering(data: pd.DataFrame) -> pd.DataFrame:
     """Menambahkan fitur turunan berbasis domain akademik & finansial sesuai tahap CRISP-DM."""
     df_out = data.copy()
 
-    # 1. Rasio kelulusan mata kuliah Semester 1 & 2
+    s1_enrolled = pd.to_numeric(
+        df_out["Curricular units 1st sem (enrolled)"], errors="coerce"
+    )
+    s1_approved = pd.to_numeric(
+        df_out["Curricular units 1st sem (approved)"], errors="coerce"
+    )
+    s1_grade = pd.to_numeric(
+        df_out["Curricular units 1st sem (grade)"], errors="coerce"
+    )
+
+    s2_enrolled = pd.to_numeric(
+        df_out["Curricular units 2nd sem (enrolled)"], errors="coerce"
+    )
+    s2_approved = pd.to_numeric(
+        df_out["Curricular units 2nd sem (approved)"], errors="coerce"
+    )
+    s2_grade = pd.to_numeric(
+        df_out["Curricular units 2nd sem (grade)"], errors="coerce"
+    )
+
+    debtor = pd.to_numeric(df_out["Debtor"], errors="coerce")
+    tuition_ok = pd.to_numeric(df_out["Tuition fees up to date"], errors="coerce")
+
+    # 1. Rasio kelulusan mata kuliah Semester 1 & 2 (pertahankan NaN jika input NaN)
     df_out["S1_approved_ratio"] = np.where(
-        df_out["Curricular units 1st sem (enrolled)"] > 0,
-        df_out["Curricular units 1st sem (approved)"]
-        / df_out["Curricular units 1st sem (enrolled)"],
-        0.0,
+        s1_enrolled.isna(),
+        np.nan,
+        np.where(s1_enrolled > 0, s1_approved / s1_enrolled, 0.0),
     )
 
     df_out["S2_approved_ratio"] = np.where(
-        df_out["Curricular units 2nd sem (enrolled)"] > 0,
-        df_out["Curricular units 2nd sem (approved)"]
-        / df_out["Curricular units 2nd sem (enrolled)"],
-        0.0,
+        s2_enrolled.isna(),
+        np.nan,
+        np.where(s2_enrolled > 0, s2_approved / s2_enrolled, 0.0),
     )
 
-    # 2. Rata-rata IPK Semester 1 & 2
-    df_out["overall_grade_avg"] = (
-        df_out["Curricular units 1st sem (grade)"]
-        + df_out["Curricular units 2nd sem (grade)"]
-    ) / 2.0
+    # 2. Rata-rata nilai Semester 1 & 2
+    df_out["overall_grade_avg"] = (s1_grade + s2_grade) / 2.0
 
     # 3. Selisih Nilai (Grade Trend) Semester 2 vs Semester 1
-    df_out["grade_trend"] = (
-        df_out["Curricular units 2nd sem (grade)"]
-        - df_out["Curricular units 1st sem (grade)"]
-    )
+    df_out["grade_trend"] = s2_grade - s1_grade
 
     # 4. Indikator Risiko Finansial (Debtor & Keterlambatan SPP)
-    df_out["financial_risk_score"] = df_out["Debtor"].astype(int) + (
-        1 - df_out["Tuition fees up to date"].astype(int)
-    )
+    df_out["financial_risk_score"] = debtor + (1.0 - tuition_ok)
 
     return df_out
 
@@ -84,6 +97,20 @@ def prepare_features_and_target(df: pd.DataFrame):
     X_engineered = perform_feature_engineering(X_processed)
 
     return X_processed, X_engineered, y_raw, target_col
+
+
+def _make_fe_pipeline(model_step_name, estimator, use_pca=False):
+    """Membantu menyusun pipeline dengan imputasi sebelum & sesudah feature engineering."""
+    steps = [
+        ("imputer_pre", SimpleImputer(strategy="median")),
+        ("fe", FunctionTransformer(perform_feature_engineering, validate=False)),
+        ("imputer_post", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+    ]
+    if use_pca:
+        steps.append(("pca", PCA(n_components=2, random_state=42)))
+    steps.append((model_step_name, estimator))
+    return Pipeline(steps)
 
 
 def get_pipelines():
@@ -125,27 +152,18 @@ def get_pipelines():
             "use_fe": False,
         },
         "RF + Feature Engineering": {
-            "pipe": Pipeline([
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler()),
-                ("rf", RandomForestClassifier(**rf_params)),
-            ]),
+            "pipe": _make_fe_pipeline("rf", RandomForestClassifier(**rf_params)),
             "use_fe": True,
         },
         "RF Tuned + FE": {
-            "pipe": Pipeline([
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler()),
-                ("rf", RandomForestClassifier(**rf_tuned_params)),
-            ]),
+            "pipe": _make_fe_pipeline("rf", RandomForestClassifier(**rf_tuned_params)),
             "use_fe": True,
         },
         "HistGradientBoosting (Benchmark)": {
-            "pipe": Pipeline([
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scaler", StandardScaler()),
-                ("hgb", HistGradientBoostingClassifier(random_state=42, class_weight="balanced")),
-            ]),
+            "pipe": _make_fe_pipeline(
+                "hgb",
+                HistGradientBoostingClassifier(random_state=42, class_weight="balanced"),
+            ),
             "use_fe": True,
         },
     }
@@ -162,7 +180,8 @@ def run_all_experiments(X_processed, X_engineered, y_raw, positive_class="Dropou
 
     for name, cfg in pipelines.items():
         pipe = cfg["pipe"]
-        X_data = X_engineered if cfg["use_fe"] else X_processed
+        # Input fitur mentah ter-encode dipakai agar imputasi & FE berjalan per fold tanpa leakage
+        X_data = X_processed
 
         oof_proba_pos = np.zeros(len(y_raw))
         oof_pred_bin = np.zeros(len(y_raw))
@@ -194,8 +213,8 @@ def run_all_experiments(X_processed, X_engineered, y_raw, positive_class="Dropou
             "cm": cm,
         }
 
-    # Latih model terbaik (RF Tuned + FE) pada seluruh data untuk simulasi prediksi
+    # Latih model terbaik (RF Tuned + FE) pada seluruh data X_processed untuk simulasi prediksi
     best_model = get_pipelines()["RF Tuned + FE"]["pipe"]
-    best_model.fit(X_engineered, y_bin)
+    best_model.fit(X_processed, y_bin)
 
     return results, best_model
